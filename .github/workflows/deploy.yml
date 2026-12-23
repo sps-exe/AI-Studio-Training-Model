@@ -44,13 +44,20 @@ jobs:
       - name: Test the browser model
         run: node --test
 
+      # Every version gets its own folder, so a cached page can never load newer files
+      - name: Build the page
+        run: |
+          mkdir _site
+          cp -r site "_site/$GITHUB_SHA"
+          sed "s|<head>|<head><base href=\"$GITHUB_SHA/\">|" site/index.html > _site/index.html
+
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
       - name: Upload the page
         uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: _site
 
       - name: Deploy to GitHub Pages
         id: deployment

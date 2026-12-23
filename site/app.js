@@ -1,18 +1,17 @@
 import { CLASSES, readModel, run, toShares } from './model.js';
 
 const NAMES = {
-  baseline: 'No changes',
-  augmentation: 'Shifted and flipped pictures',
-  augmentation_dropout: 'Shifted, flipped, plus dropout',
+  baseline: 'Same pictures',
+  augmentation: 'Changed pictures',
+  augmentation_dropout: 'Changed + dropout',
+};
+const PLAYERS = {
+  baseline: 'Network that saw the same pictures each time',
+  augmentation_dropout: 'Network that saw changed pictures each time',
 };
 const $ = id => document.getElementById(id);
 const percent = value => `${value.toFixed(1)}%`;
-
-async function load(path, type = 'json') {
-  const response = await fetch(path);
-  if (!response.ok) throw new Error(`${path}: ${response.status}`);
-  return response[type]();
-}
+const article = word => `${word === 'airplane' ? 'an' : 'a'} ${word}`;
 
 function element(tag, text = '', className = '') {
   const node = document.createElement(tag);
@@ -21,22 +20,145 @@ function element(tag, text = '', className = '') {
   return node;
 }
 
+/** Every failure says what went wrong and what to do. */
+async function load(path, type = 'json') {
+  let response;
+  try {
+    response = await fetch(path);
+  } catch {
+    throw new Error('The connection dropped while loading. Check your internet, then reload the page.');
+  }
+  if (response.status === 404) throw new Error('This page was updated while it was open. Reload it to get the new version.');
+  if (!response.ok) throw new Error(`The server answered with error ${response.status}. Try again in a few minutes.`);
+  try {
+    return await response[type]();
+  } catch {
+    throw new Error('A file arrived incomplete. Reload the page to download it again.');
+  }
+}
+
+async function loadModels() {
+  const info = await load('models.json');
+  const names = Object.keys(info);
+  const files = await Promise.all(names.map(name => load(`${name}.bin`, 'arrayBuffer')));
+  return names.map((name, i) => ({ name, layers: readModel(info[name].layers, files[i]) }));
+}
+
+/** The ten kinds with their shares, most likely first. */
+function rank(layers, pixels) {
+  return toShares(run(layers, pixels))
+    .map((share, i) => ({ share, kind: CLASSES[i] }))
+    .sort((a, b) => b.share - a.share);
+}
+
+/** Paints one column range of the picture, using only every step-th pixel. */
+function paint(canvas, pixels, step = 1, column = 0) {
+  const { width } = canvas;
+  const image = new ImageData(width, 32);
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < width; x++) {
+      const from = (Math.floor(y / step) * 32 + Math.floor((x + column) / step)) * step * 3;
+      image.data.set([...pixels.subarray(from, from + 3), 255], (y * width + x) * 4);
+    }
+  }
+  canvas.getContext('2d').putImageData(image, 0, 0);
+}
+
+/* The game */
+
+let sharpening;
+
+/** Starts with a few huge blocks and sharpens to the full 32 x 32. */
+function showPicture(pixels) {
+  clearTimeout(sharpening);
+  const draw = step => {
+    paint($('picture'), pixels, step);
+    paint($('smear-left'), pixels, step);
+    paint($('smear-right'), pixels, step, 31);
+    if (step > 1) sharpening = setTimeout(draw, 170, step / 2);
+  };
+  draw(matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 16);
+}
+
+async function startGame(modelsReady) {
+  const buffer = await load('samples.bin', 'arrayBuffer');
+  const count = buffer.byteLength / 3072;
+  const right = { you: 0, baseline: 0, augmentation_dropout: 0 };
+  let turn = 0;
+
+  // The file holds two of each kind in a row; steps of 7 visit all 20 in mixed order
+  const current = () => {
+    const i = (turn * 7 + 3) % count;
+    return { pixels: new Uint8Array(buffer, i * 3072, 3072), truth: CLASSES[Math.floor(i / 2)] };
+  };
+
+  function ask() {
+    showPicture(current().pixels);
+    $('question').textContent = 'What is this?';
+    $('choices').hidden = false;
+    $('reveal').hidden = true;
+  }
+
+  function addGuess(id, who, guess, truth) {
+    const correct = guess === truth;
+    if (correct) right[id]++;
+    const item = element('li');
+    const tally = element('span', '', 'tally');
+    tally.append(element('b', correct ? '✓ Right' : '✗ Wrong'), `${right[id]} of ${turn + 1}`);
+    item.append(element('span', who, 'who'), element('strong', guess), tally);
+    $('guesses').append(item);
+  }
+
+  async function answer(guess) {
+    $('choices').hidden = true;
+    $('question').textContent = 'Asking the networks';
+    $('question').focus();
+    const models = await modelsReady;
+    const { pixels, truth } = current();
+    $('guesses').replaceChildren();
+    addGuess('you', 'You', guess, truth);
+    for (const { name, layers } of models) {
+      const [{ kind }] = rank(layers, pixels);
+      addGuess(name, PLAYERS[name], kind, truth);
+    }
+    const last = turn === count - 1;
+    $('question').textContent = `It is ${article(truth)}.${last ? ' That was the last one.' : ''}`;
+    $('next').textContent = last ? 'Play again' : 'Next picture';
+    $('reveal').hidden = false;
+    $('next').focus({ preventScroll: true });
+  }
+
+  for (const kind of CLASSES) {
+    const button = element('button', kind);
+    button.type = 'button';
+    button.onclick = () => answer(kind).catch(error => { $('question').textContent = error.message; });
+    $('choices').append(button);
+  }
+  $('next').onclick = () => {
+    turn = (turn + 1) % count;
+    if (turn === 0) for (const id in right) right[id] = 0;
+    ask();
+    $('question').focus({ preventScroll: true });
+  };
+  ask();
+}
+
 /* Results */
 
 function showScores(results) {
-  for (const [name, { train_acc: practice, test_acc: fresh, gap }] of Object.entries(results)) {
+  for (const [name, { train_acc: studied, test_acc: unseen, gap }] of Object.entries(results)) {
     const row = element('div', '', 'score');
     const track = element('div', '', 'track');
     track.setAttribute('role', 'img');
-    track.setAttribute('aria-label', `${percent(practice.mean)} on practice pictures, ${percent(fresh.mean)} on new pictures`);
+    track.setAttribute('aria-label', `${percent(studied.mean)} right on studied pictures, ${percent(unseen.mean)} on unseen pictures`);
     const bridge = element('i', '', 'bridge');
-    bridge.style.left = `${fresh.mean}%`;
-    bridge.style.width = `${practice.mean - fresh.mean}%`;
+    bridge.style.left = `${unseen.mean}%`;
+    bridge.style.width = `${studied.mean - unseen.mean}%`;
     track.append(bridge);
-    for (const [kind, value] of [['practice', practice.mean], ['new', fresh.mean]]) {
+    for (const [kind, { mean }] of [['studied', studied], ['unseen', unseen]]) {
       const mark = element('i', '', `mark ${kind}`);
-      const label = element('span', percent(value));
-      mark.style.left = label.style.left = `${value}%`;
+      const label = element('span', `${Math.round(mean)}%`, kind === 'studied' ? 'right' : 'left');
+      mark.style.left = label.style.left = `${mean}%`;
       track.append(mark, label);
     }
     row.append(element('h3', NAMES[name]), track);
@@ -46,80 +168,63 @@ function showScores(results) {
     const heading = element('th', NAMES[name]);
     heading.scope = 'row';
     line.append(heading);
-    for (const [value, unit] of [[practice, '%'], [fresh, '%'], [gap, ' points']]) {
+    for (const [value, unit] of [[studied, '%'], [unseen, '%'], [gap, ' points']]) {
       const cell = element('td', value.mean.toFixed(1) + unit);
-      cell.append(element('small', `(${value.min.toFixed(1)} to ${value.max.toFixed(1)})`));
+      cell.append(element('small', `${value.min.toFixed(1)} to ${value.max.toFixed(1)}`));
       line.append(cell);
     }
     $('rows').append(line);
   }
-  const scale = element('div', '', 'scale');
-  scale.setAttribute('aria-hidden', 'true');
-  scale.append(element('span', '0%'), element('span', '50%'), element('span', '100%'));
-  $('scores').append(scale);
+
+  const { baseline, augmentation: changed, augmentation_dropout: dropout } = results;
+  const whole = ({ mean }) => Math.round(mean);
+  $('finding').append(
+    element('p', `With the same pictures every time, the network got ${whole(baseline.train_acc)}% of its studied pictures right but only ${whole(baseline.test_acc)}% of new ones. A gap that wide is the sign of memorising.`),
+    element('p', `Changing the pictures lifted the score on new ones to ${whole(changed.test_acc)}%. That was the big win.`),
+    element('p', `Dropout made the gap smaller, from ${whole(changed.gap)} to ${whole(dropout.gap)} points, but not by getting more new pictures right. It got fewer studied ones right.`),
+  );
+  $('runs').textContent = `Averages of ${baseline.runs} runs, with the lowest and highest run below each.`;
+  $('runs-limit').textContent = `Each way was run only ${baseline.runs} times.`;
 }
 
 function showCurves(results) {
-  const measure = document.querySelector('[name=measure]:checked').value;
-  const isLoss = measure === 'loss';
-  const all = Object.values(results).flatMap(({ curves }) => [...curves[`train_${measure}`], ...curves[`val_${measure}`]]);
-  const top = isLoss ? Math.ceil(Math.max(...all)) : 100;
-  const height = 240;
-  $('curves').replaceChildren(...Object.entries(results).map(([name, { curves }]) => {
+  const height = 260;
+  const base = height - 44;
+  $('curves').replaceChildren(...Object.entries(results).map(([name, { epochs, curves }]) => {
     const box = element('div');
     box.append(element('h3', NAMES[name]));
     $('curves').append(box);
     const width = box.clientWidth;
-    const [left, right, base] = [isLoss ? 20 : 46, width - 8, height - 44];
-    const count = curves.val_acc.length;
-    const x = i => left + (right - left) * i / (count - 1);
-    const y = value => base - (base - 12) * value / top;
+    const [left, right] = [48, width - 4];
+    const x = i => left + (right - left) * i / (epochs - 1);
+    const y = value => base - (base - 12) * value / 100;
     const path = values => values.map((value, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(value).toFixed(1)}`).join('');
-    const practice = curves[`train_${measure}`];
-    const fresh = curves[`val_${measure}`];
-    const show = value => isLoss ? value.toFixed(2) : percent(value);
-    // Labels sit outside the pair of lines, near the right end
-    const at = Math.round(count * 0.8);
-    const above = (practice[at] > fresh[at]) ? practice : fresh;
-    const peak = Math.max(...above.slice(Math.round(count * 0.5)));
-    const floor = Math.min(...(above === practice ? fresh : practice).slice(Math.round(count * 0.5)));
-    const label = (values, text, kind) => {
-      const level = values === above ? Math.max(12, y(peak) - 10) : Math.min(base - 8, y(floor) + 24);
-      return `<text class="label" x="${right}" y="${level}" text-anchor="end" style="fill:var(--${kind})">${text}</text>`;
-    };
+    const { train_acc: studied, val_acc: unseen } = curves;
+    const labels = [['Studied', 'studied', y(studied.at(-1)) + (studied.at(-1) > 90 ? 26 : -12)], ['Unseen', 'unseen', y(unseen.at(-1)) + 34]];
     box.insertAdjacentHTML('beforeend', `
-      <svg viewBox="0 0 ${width} ${height}" height="${height}" role="img" aria-label="${isLoss ? 'Loss' : 'Correct answers'}, first to last round. Practice pictures: ${show(practice[0])} to ${show(practice.at(-1))}. Checking pictures: ${show(fresh[0])} to ${show(fresh.at(-1))}.">
-        ${[0, top / 2, top].map(value => `<line class="grid" x1="${left}" x2="${right}" y1="${y(value)}" y2="${y(value)}"/>
-        <text x="${left - 6}" y="${y(value) + 5}" text-anchor="end">${value}${isLoss ? '' : '%'}</text>`).join('')}
-        <text x="${left}" y="${base + 20}">1</text>
-        <text x="${(left + right) / 2}" y="${base + 20}" text-anchor="middle">round</text>
-        <text x="${right}" y="${base + 20}" text-anchor="end">${count}</text>
-        <path d="${path(practice)}" stroke="var(--practice)" stroke-dasharray="7 4"/>
-        <path d="${path(fresh)}" stroke="var(--new)"/>
-        ${label(practice, 'Practice', 'practice')}${label(fresh, 'Checking', 'new')}
+      <svg viewBox="0 0 ${width} ${height}" height="${height}" role="img" aria-label="From round 1 to round ${epochs}, studied pictures go from ${percent(studied[0])} to ${percent(studied.at(-1))} and unseen pictures from ${percent(unseen[0])} to ${percent(unseen.at(-1))}.">
+        ${[0, 50, 100].map(value => `<line class="grid" x1="${left}" x2="${right}" y1="${y(value)}" y2="${y(value)}"/>
+        <text x="${left - 8}" y="${y(value) + 5}" text-anchor="end">${value}%</text>`).join('')}
+        <text x="${left}" y="${base + 24}">round 1</text>
+        <text x="${right}" y="${base + 24}" text-anchor="end">${epochs}</text>
+        <path d="${path(studied)}" stroke="var(--studied)" stroke-dasharray="8 4"/>
+        <path d="${path(unseen)}" stroke="var(--unseen)"/>
+        ${labels.map(([text, colour, level]) => `<text class="label" x="${right}" y="${level}" text-anchor="end" style="fill:var(--${colour})">${text}</text>`).join('')}
       </svg>`);
     return box;
   }));
 }
 
-/* Try it */
-
-function draw(canvas, pixels) {
-  const image = new ImageData(32, 32);
-  for (let i = 0; i < 1024; i++) {
-    image.data.set([pixels[i * 3], pixels[i * 3 + 1], pixels[i * 3 + 2], 255], i * 4);
-  }
-  canvas.getContext('2d').putImageData(image, 0, 0);
-}
+/* Your own picture */
 
 /** Cuts the middle square out of a photo and shrinks it to 32 x 32. */
 async function readPhoto(file) {
   const photo = await createImageBitmap(file);
   const side = Math.min(photo.width, photo.height);
-  const canvas = element('canvas');
   // Halving step by step averages every pixel, one big jump would skip most of them
   let size = 32;
   while (size * 2 <= Math.min(side, 1024)) size *= 2;
+  const canvas = element('canvas');
   canvas.width = canvas.height = size;
   const context = canvas.getContext('2d', { willReadFrequently: true });
   context.imageSmoothingQuality = 'high';
@@ -130,83 +235,52 @@ async function readPhoto(file) {
   return context.getImageData(0, 0, 32, 32).data.filter((_, i) => i % 4 !== 3);
 }
 
-function showAnswers(models, pixels, truth) {
-  draw($('picture'), pixels);
-  $('caption').textContent = truth === undefined ? 'Your picture, as the networks see it' : `This is: ${CLASSES[truth]}`;
-  $('answers').replaceChildren(...Object.entries(models).map(([name, model]) => {
-    const shares = toShares(run(model, pixels));
-    const best = shares.map((share, c) => [share, c]).sort((a, b) => b[0] - a[0]).slice(0, 3);
+async function showOwn(file, modelsReady) {
+  $('own-status').textContent = 'Looking at your picture';
+  let pixels;
+  try {
+    pixels = await readPhoto(file);
+  } catch {
+    throw new Error('Your browser cannot open that file as a picture. Try a JPG or PNG.');
+  }
+  const models = await modelsReady;
+  $('own').hidden = false;
+  paint($('own-picture'), pixels);
+  $('own-answers').replaceChildren(...models.map(({ name, layers }) => {
+    const best = rank(layers, pixels).slice(0, 3);
     const box = element('div');
-    const verdict = element('p', `“${CLASSES[best[0][1]]}”`, 'verdict');
-    if (truth !== undefined) verdict.append(element('small', best[0][1] === truth ? '✓ Right' : '✗ Wrong'));
-    box.append(element('h3', NAMES[name]), verdict);
-    for (const [share, c] of best) {
-      const guess = element('div', '', 'guess');
-      const track = element('div');
+    box.append(element('h3', NAMES[name]), element('p', best[0].kind, 'verdict'));
+    for (const { share, kind } of best) {
+      const line = element('div', '', 'share');
+      const space = element('div');
       const bar = element('b');
-      bar.style.cssText = `display:block;width:${share * 100}%`;
-      track.append(bar);
-      guess.append(element('span', CLASSES[c]), track, element('span', `${Math.round(share * 100)}%`));
-      box.append(guess);
+      bar.style.width = `${share * 100}%`;
+      space.append(bar);
+      line.append(element('span', kind), space, element('span', `${Math.round(share * 100)}%`));
+      box.append(line);
     }
     return box;
   }));
+  $('own-status').textContent = 'This is all they see. The percentages show how strongly each one leans, not how often it is right.';
 }
 
-async function startDemo() {
-  const [info, buffer] = await Promise.all([load('models.json'), load('samples.bin', 'arrayBuffer')]);
-  const names = Object.keys(info);
-  const files = await Promise.all(names.map(name => load(`${name}.bin`, 'arrayBuffer')));
-  const models = Object.fromEntries(names.map((name, i) => [name, readModel(info[name].layers, files[i])]));
-  const samples = Array.from({ length: buffer.byteLength / 3072 }, (_, i) => new Uint8Array(buffer, i * 3072, 3072));
-  const press = chosen => {
-    for (const button of $('samples').children) button.setAttribute('aria-pressed', button === chosen);
-  };
+const modelsReady = loadModels();
+modelsReady.catch(() => {}); // shown where the networks are needed
 
-  samples.forEach((pixels, i) => {
-    const truth = Math.floor(i / 2);
-    const button = element('button');
-    button.type = 'button';
-    button.setAttribute('aria-label', `${CLASSES[truth]}, picture ${i % 2 + 1}`);
-    const canvas = element('canvas');
-    canvas.width = canvas.height = 32;
-    draw(canvas, pixels);
-    button.append(canvas);
-    button.onclick = () => {
-      press(button);
-      showAnswers(models, pixels, truth);
-    };
-    $('samples').append(button);
-  });
-  $('samples').firstChild.click();
+startGame(modelsReady).catch(error => { $('question').textContent = error.message; });
 
-  $('file').onchange = async ({ target }) => {
-    const [file] = target.files;
-    if (!file) return;
-    try {
-      const pixels = await readPhoto(file);
-      press(null);
-      showAnswers(models, pixels);
-    } catch {
-      $('caption').textContent = 'That file could not be opened as a picture. Try a JPG or PNG.';
-    }
-    target.value = '';
-  };
-}
+$('file').onchange = ({ target }) => {
+  const [file] = target.files;
+  if (file) showOwn(file, modelsReady).catch(error => { $('own-status').textContent = error.message; });
+  target.value = '';
+};
 
 load('results.json').then(results => {
   showScores(results);
   showCurves(results);
-  $('measure').onchange = () => showCurves(results);
   let width = innerWidth;
   addEventListener('resize', () => {
     if (width !== innerWidth) showCurves(results);
     width = innerWidth;
   });
-}).catch(() => {
-  $('finding').textContent = 'The results could not be loaded. Please reload the page.';
-});
-
-startDemo().catch(() => {
-  $('caption').textContent = 'The networks could not be loaded. Please reload the page.';
-});
+}).catch(error => { $('finding').textContent = error.message; });
