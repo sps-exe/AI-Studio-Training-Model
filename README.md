@@ -21,6 +21,12 @@ Averages of two runs after 20 epochs, with the lowest and highest run in bracket
 - Augmentation did most of the work: about 8 points more on new pictures.
 - Dropout made the gap smaller, but not by getting more new pictures right. It got fewer studied ones right.
 
+**Why memorising fails**
+
+Mirror a picture or move it by 4 pixels, and the network that always saw the same pictures often changes its answer: in 41 of 100 tries on the 20 pictures of the page, against 20 of 100 for the network with augmentation and dropout. The page runs this live, and shows what each layer reacts to.
+
+![One picture of a deer, mirrored and moved. The first network changes its answer three times, the second one never](docs/nudge.webp)
+
 **What it does not prove**
 
 - Two runs cannot say whether dropout helps on top of augmentation. The two results overlap.

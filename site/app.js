@@ -1,4 +1,4 @@
-import { CLASSES, readModel, run, toShares } from './model.js';
+import { CLASSES, NUDGES, nudge, readModel, run, toShares } from './model.js';
 
 const NAMES = {
   baseline: 'Same pictures',
@@ -9,6 +9,7 @@ const PLAYERS = {
   baseline: 'Network that saw the same pictures each time',
   augmentation_dropout: 'Network that saw changed pictures each time',
 };
+const FIRST_SHOWN = 9;
 const $ = id => document.getElementById(id);
 const percent = value => `${value.toFixed(1)}%`;
 const article = word => `${word === 'airplane' ? 'an' : 'a'} ${word}`;
@@ -20,20 +21,22 @@ function element(tag, text = '', className = '') {
   return node;
 }
 
+const SLOW = 'Loading took longer than a minute, so it was stopped. Your connection may be slow. Reload the page to try again.';
+
 /** Every failure says what went wrong and what to do. */
 async function load(path, type = 'json') {
   let response;
   try {
-    response = await fetch(path);
-  } catch {
-    throw new Error('The connection dropped while loading. Check your internet, then reload the page.');
+    response = await fetch(path, { signal: AbortSignal.timeout(60_000) });
+  } catch (error) {
+    throw new Error(error.name === 'TimeoutError' ? SLOW : 'The connection dropped while loading. Check your internet, then reload the page.');
   }
   if (response.status === 404) throw new Error('This page was updated while it was open. Reload it to get the new version.');
   if (!response.ok) throw new Error(`The server answered with error ${response.status}. Try again in a few minutes.`);
   try {
     return await response[type]();
-  } catch {
-    throw new Error('A file arrived incomplete. Reload the page to download it again.');
+  } catch (error) {
+    throw new Error(error.name === 'TimeoutError' ? SLOW : 'A file arrived incomplete. Reload the page to download it again.');
   }
 }
 
@@ -66,6 +69,9 @@ function paint(canvas, pixels, step = 1, column = 0) {
 
 /* The game */
 
+/** The second half of a double-click would press whatever button appeared under the mouse. */
+const isSecondClick = event => event.detail > 1;
+
 let sharpening;
 
 /** Starts with a few huge blocks and sharpens to the full 32 x 32. */
@@ -78,6 +84,116 @@ function showPicture(pixels) {
     if (step > 1) sharpening = setTimeout(draw, 170, step / 2);
   };
   draw(matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 16);
+}
+
+/* Inside the networks */
+
+const pause = () => new Promise(resolve => setTimeout(resolve));
+
+function square(size, colour) {
+  const canvas = element('canvas');
+  canvas.width = canvas.height = size;
+  const image = new ImageData(size, size);
+  for (let i = 0; i < size * size; i++) image.data.set([...colour(i), 255], i * 4);
+  canvas.getContext('2d').putImageData(image, 0, 0);
+  return canvas;
+}
+
+/** The four maps with the strongest reaction. White is strong, black is none. */
+function strongestMaps({ size, values }) {
+  const area = size * size;
+  const maps = Array.from({ length: values.length / area }, (_, i) => values.subarray(i * area, (i + 1) * area));
+  const total = map => map.reduce((a, b) => a + b);
+  const box = element('div', '', 'maps');
+  box.append(...maps.sort((a, b) => total(b) - total(a)).slice(0, 4).map(map => {
+    const top = Math.max(...map) || 1;
+    return square(size, i => Array(3).fill(map[i] / top * 255));
+  }));
+  return box;
+}
+
+/** Nine squares from the middle, with the red, green and blue numbers the network gets. */
+function numbers(pixels) {
+  const box = element('div', '', 'numbers');
+  for (let y = 15; y < 18; y++) {
+    for (let x = 15; x < 18; x++) {
+      const colour = pixels.subarray((y * 32 + x) * 3, (y * 32 + x) * 3 + 3);
+      const cell = element('span', colour.join('\n'));
+      const light = colour[0] * 0.3 + colour[1] * 0.59 + colour[2] * 0.11 > 128;
+      cell.style.cssText = `background:rgb(${colour});color:${light ? '#000' : '#fff'}`;
+      box.append(cell);
+    }
+  }
+  return box;
+}
+
+function shareBars(best) {
+  return best.slice(0, 3).map(({ share, kind }) => {
+    const line = element('div', '', 'share');
+    const space = element('div');
+    const bar = element('b');
+    bar.style.width = `${share * 100}%`;
+    space.append(bar);
+    line.append(element('span', kind), space, element('span', `${Math.round(share * 100)}%`));
+    return line;
+  });
+}
+
+function step(title, text, ...content) {
+  const item = element('li');
+  const show = element('div', '', 'show');
+  show.append(...content);
+  item.append(show, element('h3', title), element('p', text));
+  return item;
+}
+
+let insideRun = 0;
+
+/** Explains one picture whose answer is already known. */
+async function lookInside(pixels, truth, models) {
+  const mine = ++insideRun;
+  const { layers } = models.find(({ name }) => name === 'augmentation_dropout');
+  const maps = [];
+  run(layers, pixels, maps);
+  const best = rank(layers, pixels);
+  $('inside-text').textContent = `Not ${article(truth)}, but 3,072 numbers. This is what happens to them in the network that saw changed pictures, worked out just now in your browser.`;
+  const whole = square(32, i => pixels.subarray(i * 3, i * 3 + 3));
+  whole.setAttribute('role', 'img');
+  whole.setAttribute('aria-label', `The picture: ${article(truth)}`);
+  $('inside').replaceChildren(
+    step('The picture', '32 × 32 coloured squares.', whole),
+    step('Only numbers', 'Nine squares from the middle: how much red, green and blue.', numbers(pixels)),
+    step('First look', '32 small filters slide over the numbers. White is where one reacts. These 4 reacted most.', strongestMaps(maps[0])),
+    step('Second look', '64 filters read the maps before, which are now smaller and coarser.', strongestMaps(maps[1])),
+    step('Third look', '128 filters. Only 4 × 4 squares are left, so what counts is what was there, not every detail.', strongestMaps(maps[2])),
+    step('The answer', `Everything is added up into one share for each kind. The highest wins: ${best[0].kind}.${best[0].kind === truth ? '' : ' That is wrong.'}`, ...shareBars(best)),
+  );
+
+  const cards = Object.entries({ 'As it was': {}, ...NUDGES }).map(([label, change]) => {
+    const changed = nudge(pixels, change);
+    const item = element('li');
+    const canvas = square(32, i => changed.subarray(i * 3, i * 3 + 3));
+    canvas.setAttribute('aria-hidden', 'true');
+    item.append(canvas, element('h3', label));
+    return { item, changed };
+  });
+  $('nudges').replaceChildren(...cards.map(({ item }) => item));
+  const before = {};
+  for (const { item, changed } of cards) {
+    for (const { name, layers: weights } of models) {
+      await pause(); // each answer takes about 50 ms, so the page can react in between
+      if (mine !== insideRun) return;
+      const [{ kind }] = rank(weights, changed);
+      before[name] ??= kind;
+      const line = element('p', `${name === 'baseline' ? NAMES.baseline : NAMES.augmentation}: `);
+      line.append(element('b', kind));
+      if (kind !== before[name]) {
+        line.className = 'flipped';
+        line.append(', changed its mind');
+      }
+      item.append(line);
+    }
+  }
 }
 
 async function startGame(modelsReady) {
@@ -126,21 +242,28 @@ async function startGame(modelsReady) {
     $('next').textContent = last ? 'Play again' : 'Next picture';
     $('reveal').hidden = false;
     $('next').focus({ preventScroll: true });
+    lookInside(pixels, truth, models);
   }
 
   for (const kind of CLASSES) {
     const button = element('button', kind);
     button.type = 'button';
-    button.onclick = () => answer(kind).catch(error => { $('question').textContent = error.message; });
+    button.onclick = event => isSecondClick(event) || answer(kind).catch(error => { $('question').textContent = error.message; });
     $('choices').append(button);
   }
-  $('next').onclick = () => {
+  $('next').onclick = event => {
+    if (isSecondClick(event)) return;
     turn = (turn + 1) % count;
     if (turn === 0) for (const id in right) right[id] = 0;
     ask();
     $('question').focus({ preventScroll: true });
   };
   ask();
+
+  // Until the first answer, explain a picture that comes near the end of the game
+  modelsReady.then(models => {
+    if (!insideRun) lookInside(new Uint8Array(buffer, FIRST_SHOWN * 3072, 3072), CLASSES[Math.floor(FIRST_SHOWN / 2)], models);
+  }).catch(error => { $('inside-text').textContent = error.message; });
 }
 
 /* Results */
@@ -247,18 +370,10 @@ async function showOwn(file, modelsReady) {
   $('own').hidden = false;
   paint($('own-picture'), pixels);
   $('own-answers').replaceChildren(...models.map(({ name, layers }) => {
-    const best = rank(layers, pixels).slice(0, 3);
+    const best = rank(layers, pixels);
     const box = element('div');
     box.append(element('h3', NAMES[name]), element('p', best[0].kind, 'verdict'));
-    for (const { share, kind } of best) {
-      const line = element('div', '', 'share');
-      const space = element('div');
-      const bar = element('b');
-      bar.style.width = `${share * 100}%`;
-      space.append(bar);
-      line.append(element('span', kind), space, element('span', `${Math.round(share * 100)}%`));
-      box.append(line);
-    }
+    box.append(...shareBars(best));
     return box;
   }));
   $('own-status').textContent = 'This is all they see. The percentages show how strongly each one leans, not how often it is right.';

@@ -64,8 +64,8 @@ function connect(input, { shape: [outputs, inputs], weights, bias }) {
   });
 }
 
-/** pixels: 32 x 32 x RGB, each 0 to 255. Returns ten raw scores. */
-export function run(model, pixels) {
+/** pixels: 32 x 32 x RGB, each 0 to 255. Returns ten raw scores. The maps after each convolution are added to `maps`. */
+export function run(model, pixels, maps = []) {
   let values = new Float32Array(3 * 32 * 32);
   for (let i = 0; i < 1024; i++) {
     for (let c = 0; c < 3; c++) values[c * 1024 + i] = pixels[i * 3 + c] / 127.5 - 1;
@@ -74,8 +74,28 @@ export function run(model, pixels) {
   for (const layer of model.slice(0, 3)) {
     values = pool(convolve(values, size, layer), size);
     size /= 2;
+    maps.push({ size, values });
   }
   return connect(connect(values, model[3]).map(value => Math.max(0, value)), model[4]);
+}
+
+/** The same picture, changed a little. Moving repeats the squares at the edge. */
+export const NUDGES = {
+  Mirrored: { mirror: true },
+  'Moved left': { right: -4 },
+  'Moved right': { right: 4 },
+  'Moved up': { down: -4 },
+  'Moved down': { down: 4 },
+};
+
+export function nudge(pixels, { mirror = false, right = 0, down = 0 }) {
+  const inside = value => Math.min(31, Math.max(0, value));
+  return Uint8Array.from({ length: 3072 }, (_, i) => {
+    const x = Math.floor(i / 3) % 32;
+    const y = Math.floor(i / 96);
+    const fromX = mirror ? 31 - x : inside(x - right);
+    return pixels[(inside(y - down) * 32 + fromX) * 3 + i % 3];
+  });
 }
 
 /** Softmax: turns raw scores into shares that add up to 1. */
