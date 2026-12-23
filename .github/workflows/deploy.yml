@@ -1,0 +1,64 @@
+name: Test and publish the results page
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Test the study
+        run: python -m pytest -q
+
+      - name: Test the browser model
+        run: node --test
+
+      # Every version gets its own folder, so a cached page can never load newer files
+      - name: Build the page
+        run: |
+          mkdir _site
+          cp -r site "_site/$GITHUB_SHA"
+          sed "s|<head>|<head><base href=\"$GITHUB_SHA/\">|" site/index.html > _site/index.html
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload the page
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

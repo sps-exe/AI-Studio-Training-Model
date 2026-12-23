@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guess the picture: you against two small networks</title>
+<meta name="description" content="A computer sees this picture as 32 by 32 coloured squares. Guess what it is, then see what two small networks guessed and which one learned better.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><path fill='%231546d0' d='M0 0h4v4H0z'/><path fill='%23fff' d='M1 1h1v1H1zM2 2h1v1H2z'/></svg>">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js" onerror="document.getElementById('problem').hidden = false"></script>
+</head>
+<body>
+<header class="wrap">
+  <h1>What do you see in 32 × 32 pixels?</h1>
+  <p>Guess first. Then see what two small networks said.</p>
+</header>
+<p id="problem" class="wrap problem" role="alert" hidden>Part of this page could not be downloaded. Either the connection dropped or the page was just updated. Reload to try again.</p>
+
+<main>
+  <div class="stage">
+    <canvas id="smear-left" class="smear" width="1" height="32" aria-hidden="true"></canvas>
+    <canvas id="picture" width="32" height="32" role="img" aria-label="A blurry 32 by 32 pixel picture to guess"></canvas>
+    <canvas id="smear-right" class="smear" width="1" height="32" aria-hidden="true"></canvas>
+    <section class="panel" aria-live="polite" aria-labelledby="question">
+      <h2 id="question" tabindex="-1">Loading the pictures</h2>
+      <div id="choices" class="choices"></div>
+      <div id="reveal" hidden>
+        <ul id="guesses" class="guesses"></ul>
+        <button id="next" class="main-button" type="button">Next picture</button>
+      </div>
+    </section>
+  </div>
+
+  <section class="wrap" aria-labelledby="inside-title">
+    <h2 id="inside-title">What a network sees</h2>
+    <p id="inside-text">Loading the networks.</p>
+    <ol id="inside" class="inside"></ol>
+  </section>
+
+  <section class="wrap" aria-labelledby="nudge-title">
+    <h2 id="nudge-title">Why learning by heart fails</h2>
+    <p id="nudge-text">Move a picture by 4 of its 32 squares, or mirror it, and you still see the same thing. Do they?</p>
+    <ul id="nudges" class="nudges"></ul>
+    <p><strong>Over all 20 game pictures, the network that saw the same pictures each time changed its answer in <span class="count">41 of 100</span> tries like these. The one that saw changed pictures did so in <span class="count">20 of 100</span>.</strong></p>
+    <p>That second network also studied with dropout, explained below. Seeing a picture only one way teaches a network that one way. New pictures are never placed exactly like the studied ones, so it needs to know the thing itself.</p>
+  </section>
+
+  <section class="wrap" aria-labelledby="results-title">
+    <h2 id="results-title">Same network, three ways to study</h2>
+    <p>Each one studied the same 10,000 pictures, 20 times over. Twenty game pictures are too few to compare them, so the real exam had 10,000 pictures they had never seen.</p>
+    <dl class="ways">
+      <div><dt>Same pictures</dt><dd>The pictures never changed.</dd></div>
+      <div><dt>Changed pictures</dt><dd>Every time, a picture could be mirrored and moved by up to 4 pixels.</dd></div>
+      <div><dt>Changed + dropout</dt><dd>Changed pictures, and half of one layer was switched off at random while studying.</dd></div>
+    </dl>
+    <p><strong>How many did it get right, from 0% to 100%?</strong></p>
+    <div class="key" aria-hidden="true"><span><i class="mark studied"></i>Pictures it studied</span><span><i class="mark unseen"></i>Pictures it had never seen</span></div>
+    <div id="scores"></div>
+    <div id="finding"></div>
+    <details>
+      <summary>Exact numbers</summary>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Results table">
+        <table>
+          <thead><tr><th scope="col">Way to study</th><th scope="col">Studied pictures</th><th scope="col">Unseen pictures</th><th scope="col">Gap</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <p id="runs"></p>
+    </details>
+  </section>
+
+  <section class="wrap" aria-labelledby="curves-title">
+    <h2 id="curves-title">Watch the gap open</h2>
+    <p>Correct answers after each round of study. The blue line here uses 5,000 other pictures, kept aside to check progress.</p>
+    <div id="curves" class="curves"></div>
+  </section>
+
+  <section class="wrap" aria-labelledby="own-title">
+    <h2 id="own-title">Show them your own picture</h2>
+    <p>They know ten things: airplane, car, bird, cat, deer, dog, frog, horse, ship and truck. Shown anything else, they still pick one of the ten.</p>
+    <p class="own">
+      <label class="main-button">Choose a picture<input id="file" type="file" accept="image/*"></label>
+      <span id="own-status" role="status">It stays on your device.</span>
+    </p>
+    <div id="own" class="own-result" hidden>
+      <canvas id="own-picture" width="32" height="32" role="img" aria-label="Your picture at 32 by 32 pixels"></canvas>
+      <div id="own-answers" class="answers"></div>
+    </div>
+  </section>
+
+  <section class="wrap" aria-labelledby="limits-title">
+    <h2 id="limits-title">What this does not prove</h2>
+    <ul class="limits">
+      <li><span id="runs-limit">Each way was run only a few times.</span> That is enough to show that changing the pictures helped. It is not enough to say whether adding dropout helped more.</li>
+      <li>It was one small network and 20 rounds of study. A bigger network or longer study could give a different answer.</li>
+      <li>None of the three is good enough to rely on. Even the best ones get about 3 in 10 new pictures wrong.</li>
+      <li>The exam pictures come from the same collection as the studied ones. Your own photos will usually be harder.</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p>A study by Shaurya Pratap Singh. <a href="https://github.com/sps-exe/AI-Studio-Training-Model">See the code and every saved number</a>.</p>
+  <p>Pictures: CIFAR-10 by Alex Krizhevsky, Vinod Nair and Geoffrey Hinton. The game uses the first two exam pictures of each kind, not a selection of good results.</p>
+</footer>
+<noscript><p class="wrap">The game and the charts need JavaScript.</p></noscript>
+</body>
+</html>

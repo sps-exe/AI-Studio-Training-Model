@@ -1,64 +1,76 @@
-# AI Research Studio - Stage 2: CIFAR-10 Experiments
+# Learning or memorising?
 
-## 📌 Project Overview
-This repository contains the code and experimental results for the **Stage 2 Technical Challenge** of the AI Research Studio.
+A small neural network can memorise the pictures it studies and still fail on new ones. This study trains the same network on 10,000 pictures in three ways and measures which way helps it with pictures it has never seen.
 
-**Objective**: Train a small CNN on a constrained subset of CIFAR-10 (10,000 images) and demonstrate technically rigorous experimentation to improve generalization.
+**Try it: https://sps-exe.github.io/AI-Studio-Training-Model/** (guess the picture, then see what two of the trained networks said)
 
-## 🧪 Experimental Roadmap
-We conducted three controlled experiments to analyze the trade-offs between model capacity, data diversity, and generalization.
+![A 32 by 32 pixel picture filling the screen, with the visitor's guess and the guesses of two networks beside it](docs/page.webp)
 
-| Experiment | Description | Hypothesis |
-| :--- | :--- | :--- |
-| **1. Baseline** | Simple 3-Layer CNN. | Will overfit due to small data size (10k). |
-| **2. Augmentation** | Added Random Crops & Flips. | Will reduce overfitting by artificially increasing data diversity. |
-| **3. Capacity** | Added Dropout (50%). | Will maximize robustness (lower Train/Val gap) at the cost of slight accuracy. |
+## Result
 
-## 📊 Results & Analysis
+| Way to study | Studied pictures right | New pictures right | Gap |
+| --- | --- | --- | --- |
+| Same pictures every time | 98.6% | 62.8% (62.4 to 63.1) | 35.9 points |
+| Mirrored and shifted pictures (augmentation) | 84.9% | **71.2%** (70.3 to 72.0) | 13.7 points |
+| Augmentation + dropout | 80.2% | **71.0%** (70.5 to 71.4) | 9.2 points |
 
-| Experiment | Training Acc | Validation Acc | Generalization Gap | Diagnosis |
-| :--- | :--- | :--- | :--- | :--- |
-| **Baseline** | 98.4% | 62.1% | **36.3%** | 🚨 Severe Overfitting (Memorization) |
-| **Augmentation** | 73.5% | 69.4% | **4.1%** | ✅ Good Generalization |
-| **Capacity** | 68.2% | **68.7%** | **~0%** | 🏆 **Perfect Robustness** |
+Averages of two runs after 20 epochs, with the lowest and highest run in brackets. "New pictures" is the CIFAR-10 test set, which is used only after training.
 
-### Key Findings
-1.  **Baseline Failure**: The baseline model rapidly memorized the 10k training images (reaching 98% accuracy) but failed to generalize, peaking at ~62% on validation data. This confirms the "Small Data" problem.
-2.  **Impact of Augmentation**: Introducing spatial invariance (flips/crops) was the single most effective intervention, narrowing the generalization gap by **32 percentage points**.
-3.  **Role of Regularization**: Adding Dropout (Exp 3) slightly reduced top-line accuracy but eliminated the generalization gap entirely. This model is the most "technically mature" as it does not rely on memorization.
+**What it means**
 
-## 📈 Loss Curves (Visual Proof)
+- Augmentation did most of the work: about 8 points more on new pictures.
+- Dropout made the gap smaller, but not by getting more new pictures right. It got fewer studied ones right.
 
-### Baseline (Overfitting)
-*Notice the diverging lines.*
-![Baseline Curve](experiments/baseline/loss_curve.png)
+**Why memorising fails**
 
-### Capacity / Final Model (Robust)
-*Notice the tight convergence of Train and Validation.*
-![Capacity Curve](experiments/capacity/loss_curve.png)
+Mirror a picture or move it by 4 pixels, and the network that always saw the same pictures often changes its answer: in 41 of 100 tries on the 20 pictures of the page, against 20 of 100 for the network with augmentation and dropout. The page runs this live, and shows what each layer reacts to.
 
-## 🚀 How to Run
-The codebase is modularized for reproducibility.
+![One picture of a deer, mirrored and moved. The first network changes its answer three times, the second one never](docs/nudge.webp)
 
-**1. Install Dependencies**
+**What it does not prove**
+
+- Two runs cannot say whether dropout helps on top of augmentation. The two results overlap.
+- It covers one small network, one set of 10,000 pictures and 20 epochs. Other sizes or longer training could change the answer.
+- About 71% on tiny pictures is far from good enough for real use.
+
+## Setup
+
+- **Data:** CIFAR-10, colour pictures of 32 × 32 pixels in 10 classes. 1,000 per class for training and another 500 per class for validation, both from the official training file. The full 10,000 picture test set is for the final score.
+- **Network:** three convolution layers and two fully connected layers, about 1.15 million weights.
+- **Training:** Adam, learning rate 0.001, batches of 64, 20 epochs. With the same seed, all three setups start from the same weights and see the pictures in the same order. Only augmentation and dropout differ.
+- **Measuring:** training accuracy is measured after each epoch on unchanged pictures with dropout off.
+- **Hardware:** Intel Core i5-10300H, processor only, 4 threads. PyTorch 2.16.0. Seeds 0 and 1.
+
+## What I corrected
+
+My first version claimed that dropout left a "~0% gap". That was a measuring mistake: it scored the training pictures while dropout and augmentation were switched on, which makes them look harder. Measured that way, dropout's gap here would be 1.9 points. Measured properly it is 9.2. The first version also had one run without a fixed seed, and used the test set to follow progress.
+
+## Run it
+
+Needs Python 3.12. The first run downloads CIFAR-10 (170 MB).
+
 ```bash
-pip install torch torchvision matplotlib
+git clone https://github.com/sps-exe/AI-Studio-Training-Model.git
+cd AI-Studio-Training-Model
+pip install -r requirements.txt
+python experiment_runner.py
 ```
 
-**2. Run Experiments**
-```bash
-# Run Baseline
-python experiment_runner.py --exp baseline
+This trains all runs, saves every number in `experiments/` and rebuilds the data for the page. It took 5 to 7 minutes per run on the laptop above. If it is interrupted, `python experiment_runner.py --resume` carries on.
 
-# Run Augmentation
-python experiment_runner.py --exp augmentation
+Tests need no download: `python -m pytest`, and `node --test` for the browser version of the network. To open the page, run `npx serve site`.
 
-# Run Final Model (Capacity)
-python experiment_runner.py --exp capacity
-```
+| File | Purpose |
+| --- | --- |
+| `experiment_runner.py` | The three setups, the seeds and the shared settings |
+| `src/` | Data split, network, training and the export for the page |
+| `experiments/` | Settings and results of every run |
+| `site/` | The page. `model.js` runs the network in plain JavaScript |
 
-## 📂 Project Structure
-*   `src/model.py`: PyTorch Model Definition (SimpleCNN).
-*   `src/dataset.py`: DataLoader with 10k subsetting & Augmentation logic.
-*   `src/train.py`: Training loop with metrics logging.
-*   `experiments/`: JSON logs and PNG plots for all runs.
+## Limits of the page
+
+- The page stores each weight in one byte to stay small. Accuracy on the test set moves by about 0.1 points.
+- It shows the networks from seed 0, not the best ones.
+- Your own photo is cut to a square and shrunk to 32 × 32 pixels on your device. It is never uploaded.
+
+Data: [CIFAR-10](https://www.cs.toronto.edu/~kriz/cifar.html), Alex Krizhevsky, 2009. The page includes 20 of its test pictures.
