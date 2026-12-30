@@ -137,3 +137,14 @@ ul { padding-left: 1.2em; margin: 0; }
   .inside { grid-template-columns: 1fr; }
   .show:has(.share) { height: auto; }
 }
+
+/* Scroll movement. Plain CSS: it stays still for anyone who has animations switched off, and in browsers without it. */
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    html, body { overflow-x: clip; }
+    body::after { content: ''; position: fixed; z-index: 60; pointer-events: none; top: 0; left: 0; height: 7px; width: 100%; transform-origin: left; background: linear-gradient(90deg,#f0451e,#ffc21a,#12a06b,#1647c4); animation: scroll-mark linear both; animation-timeline: scroll(root); }
+    section.wrap > * { animation: scroll-sharpen linear both; animation-timeline: view(); animation-range: entry 0% entry 90%; }
+  }
+}
+@keyframes scroll-mark { from { transform: scaleX(0); } }
+@keyframes scroll-sharpen { from { opacity: 0.15; filter: blur(16px); scale: 0.94; } }
