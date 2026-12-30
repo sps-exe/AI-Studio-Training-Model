@@ -44,7 +44,11 @@ async function loadModels() {
   const info = await load('models.json');
   const names = Object.keys(info);
   const files = await Promise.all(names.map(name => load(`${name}.bin`, 'arrayBuffer')));
-  return names.map((name, i) => ({ name, layers: readModel(info[name].layers, files[i]) }));
+  try {
+    return names.map((name, i) => ({ name, layers: readModel(info[name].layers, files[i]) }));
+  } catch {
+    throw new Error('A file arrived incomplete. Reload the page to try again.');
+  }
 }
 
 /** The ten kinds with their shares, most likely first. */
@@ -185,7 +189,7 @@ async function lookInside(pixels, truth, models) {
       if (mine !== insideRun) return;
       const [{ kind }] = rank(weights, changed);
       before[name] ??= kind;
-      const line = element('p', `${name === 'baseline' ? NAMES.baseline : NAMES.augmentation}: `);
+      const line = element('p', `${NAMES[name]}: `);
       line.append(element('b', kind));
       if (kind !== before[name]) {
         line.className = 'flipped';
@@ -256,6 +260,7 @@ async function startGame(modelsReady) {
     turn = (turn + 1) % count;
     if (turn === 0) for (const id in right) right[id] = 0;
     ask();
+    $('picture').scrollIntoView({ block: 'nearest' }); // on a phone, Next sits below the new picture
     $('question').focus({ preventScroll: true });
   };
   ask();
@@ -358,15 +363,21 @@ async function readPhoto(file) {
   return context.getImageData(0, 0, 32, 32).data.filter((_, i) => i % 4 !== 3);
 }
 
+let chosen = 0; // only the newest chosen file may show its answers
+
 async function showOwn(file, modelsReady) {
+  const mine = ++chosen;
   $('own-status').textContent = 'Looking at your picture';
   let pixels;
   try {
     pixels = await readPhoto(file);
   } catch {
+    if (mine !== chosen) return;
+    $('own').hidden = true; // the answers on screen are about the previous file
     throw new Error('Your browser cannot open that file as a picture. Try a JPG or PNG.');
   }
   const models = await modelsReady;
+  if (mine !== chosen) return;
   $('own').hidden = false;
   paint($('own-picture'), pixels);
   $('own-answers').replaceChildren(...models.map(({ name, layers }) => {

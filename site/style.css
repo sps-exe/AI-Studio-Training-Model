@@ -30,7 +30,7 @@ footer.wrap { padding-top: 56px; padding-bottom: 40px; color: var(--soft); }
 
 /* The picture, with its edge pixels stretched to the sides of the screen */
 .stage {
-  --size: min(48vw, 580px, max(400px, 100vh - 190px));
+  --size: min(48vw, 580px, 100vh - 16px, max(400px, 100vh - 190px));
   display: grid;
   grid-template-columns: 1fr var(--size) minmax(0, 520px) 1fr;
   align-items: center;
